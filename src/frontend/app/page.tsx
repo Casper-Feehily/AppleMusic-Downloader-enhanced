@@ -9,6 +9,7 @@ import HowToInstallDependencies from "./components/howToInstallDependencies";
 
 export default function Page() {
   const [active, setActive] = useState("download");
+  const wrapperSignIn = active === "wrapper-sign-in";
 
   if (active === "how-to-install") {
     return (
@@ -20,11 +21,11 @@ export default function Page() {
 
   return (
     <div className="app-shell">
-      <Sidebar active={active} onNavigate={setActive} />
+      <Sidebar active={wrapperSignIn ? "settings" : active} onNavigate={setActive} />
       <main className="app-main">
         {active === "download" && <Download onNavigate={setActive} />}
         {active === "queue" && <Queue />}
-        {active === "settings" && <Settings onNavigate={setActive} />}
+        {(active === "settings" || wrapperSignIn) && <Settings onNavigate={setActive} focusWrapperAuth={wrapperSignIn} />}
       </main>
     </div>
   );

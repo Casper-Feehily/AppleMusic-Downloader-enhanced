@@ -104,7 +104,7 @@ pip install -e ".[desktop]"
 
 ALAC is a lossless source codec served by Apple Music; it is not created by converting AAC to FLAC. It requires a local [wrapper-v2](https://github.com/glomatico/wrapper-v2); Cookies mode downloads AAC only.
 
-You need an active Apple Music subscription, Docker, FFmpeg, and a local wrapper-v2. In the desktop app, select **Wrapper v2** and **ALAC Lossless**. The Wrapper HTTP address is restricted to `localhost`, `127.0.0.1`, or `::1`.
+The Windows x64, Intel Mac, and Apple Silicon Mac installers include the Wrapper v2 1.0.1 source. You need an active Apple Music subscription, Docker Desktop, and a compatible APK or APKM. On Windows, use Docker Desktop in Linux containers mode.
 
 ### Get the Correct Apple Music APK
 
@@ -114,9 +114,9 @@ The APK architecture must match the wrapper build target: use `x86_64` for Intel
 
 ### Deploy a Local wrapper-v2
 
-This source version supports compatible **stable Wrapper v2 1.x releases** at `http://127.0.0.1:8080` by default. On Apple Silicon macOS, **Settings → Local Wrapper Setup** reuses compatible installations and installs **1.0.1** on a fresh setup. To install it, start Docker Desktop and select a compatible APK or APKM.
+Choose **ALAC Lossless** as the source quality on the download page. The app checks for a compatible local Wrapper and starts Docker Desktop if needed. On first setup, import the APK or APKM when prompted. The app builds and starts Wrapper locally and connects to `http://127.0.0.1:8080`. The first build needs an internet connection for Docker build dependencies. Later sessions reuse the existing service, container, or image.
 
-On Windows, enable Docker Desktop WSL Integration and run these commands from Bash in WSL2. On macOS and Linux, run them in your terminal.
+Linux users, CLI users, and anyone managing Wrapper separately can deploy it manually. On Windows, enable Docker Desktop WSL Integration and run these commands from Bash in WSL2. On macOS and Linux, run them in your terminal. The app supports compatible stable Wrapper v2 1.x releases at `localhost`, `127.0.0.1`, or `::1`.
 
 ```bash
 git clone --branch 1.0.1 --depth 1 https://github.com/glomatico/wrapper-v2.git
@@ -132,9 +132,9 @@ For an existing manual installation, preserve its session directory and device i
 
 ### Sign In and Download
 
-1. Start the desktop app. In **Account Settings**, select **Wrapper v2** and use `http://127.0.0.1:8080`.
-2. Check status, then sign in with your Apple ID and complete 2FA on the same page.
-3. On the download page, choose **ALAC Lossless** as the source quality and submit an Apple Music link.
+1. Choose **ALAC Lossless** on the download page and wait for Wrapper to be ready.
+2. Follow the prompt to open Account Settings, sign in with your Apple ID, and complete 2FA.
+3. Return to the download page and submit an Apple Music link.
 
 Passwords and 2FA codes are used for a single login request only, and are not written to settings or task logs. Successful ALAC tracks keep the `.m4a` container without re-encoding; unavailable ALAC falls back to AAC and reports the actual codec in the task log. Post-download FLAC or MP3 options only re-encode audio and cannot turn AAC into true lossless audio.
 

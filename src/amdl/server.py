@@ -419,6 +419,7 @@ async def _handle_request_validation_error(request: Request, error: RequestValid
 class WrapperSetupRequest(BaseModel):
     apkm_path: str | None = None
     replace_existing: bool = False
+    resume_only: bool = False
 
     @field_validator("apkm_path")
     @classmethod
@@ -713,7 +714,9 @@ async def wrapper_setup(request: WrapperSetupRequest):
     from amdl.wrapper_setup import SetupBusy, get_wrapper_setup_manager
 
     try:
-        return get_wrapper_setup_manager().start(request.apkm_path, request.replace_existing)
+        return get_wrapper_setup_manager().start(
+            request.apkm_path, request.replace_existing, resume_only=request.resume_only,
+        )
     except SetupBusy as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

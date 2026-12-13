@@ -103,7 +103,7 @@ pip install -e ".[desktop]"
 
 ALAC 不是“转换成 FLAC”得到的格式，而是 Apple Music 直接提供的无损源。它必须使用本机 [wrapper-v2](https://github.com/glomatico/wrapper-v2)；Cookies 模式只能下载 AAC。
 
-需要准备：有效的 Apple Music 订阅、Docker、FFmpeg，以及一个本机 wrapper-v2。Windows/macOS/Linux 的桌面端都在下载页选择 **Wrapper v2** 和 **ALAC 无损** 即可；Wrapper 的 HTTP 地址只允许 `localhost`、`127.0.0.1` 或 `::1`。
+Windows x64、Intel Mac 和 Apple Silicon Mac 的桌面安装包内置 Wrapper v2 1.0.1 源码。请准备有效的 Apple Music 订阅、Docker Desktop 和符合下列要求的 APK/APKM。Windows 请使用 Docker Desktop 的 Linux 容器模式。
 
 ### 准备正确的 Apple Music APK
 
@@ -113,9 +113,9 @@ APK 内的架构必须和 wrapper 的构建目标一致，不能混用：Intel /
 
 ### 部署本机 wrapper-v2
 
-源码版支持兼容的 **Wrapper v2 1.x 正式版**，默认地址为 `http://127.0.0.1:8080`。Apple Silicon macOS 桌面端可在“设置 → 本机 Wrapper 配置”中部署 **1.0.1**，已有兼容实例可继续使用。首次部署前先启动 Docker Desktop，再选择符合要求的 APK 或 APKM。
+在桌面应用的下载页将「源音质」选为 **ALAC 无损**。应用会检测兼容的本机 Wrapper，并在需要时启动 Docker Desktop。首次部署时按提示导入 APK 或 APKM，应用会在本机完成构建、启动并连接 `http://127.0.0.1:8080`。首次构建需要联网获取 Docker 构建依赖。之后应用会复用已有的服务、容器或镜像。
 
-Windows 可在开启 Docker Desktop WSL Integration 后，从 WSL2 的 Bash 运行下列命令。macOS 和 Linux 可直接在终端运行。
+Linux、CLI 或自行管理 Wrapper 的用户可以手动部署。Windows 手动部署可在开启 Docker Desktop WSL Integration 后从 WSL2 的 Bash 运行下列命令。macOS 和 Linux 可直接在终端运行。应用支持兼容的 Wrapper v2 1.x 正式版，仅接受 `localhost`、`127.0.0.1` 或 `::1` 地址。
 
 ```bash
 git clone --branch 1.0.1 --depth 1 https://github.com/glomatico/wrapper-v2.git
@@ -131,9 +131,9 @@ curl --noproxy '*' -fsS http://127.0.0.1:8080/info
 
 ### 在本项目中登录并下载
 
-1. 启动桌面应用，进入 **Account Settings**，选择 **Wrapper v2**，填写默认地址 `http://127.0.0.1:8080`。
-2. 点击状态检测；服务已就绪后，在同一页完成 Apple ID 登录和 2FA。
-3. 回到下载页，将“源音质”选为 **ALAC 无损**，提交 Apple Music 链接。
+1. 在下载页选 **ALAC 无损**，等待 Wrapper 就绪。
+2. 按下载页提示打开账号设置，完成 Apple ID 登录和 2FA。
+3. 回到下载页，提交 Apple Music 链接。
 
 密码和验证码只用于一次登录请求，不会写入设置或任务日志。ALAC 曲目会保留 `.m4a` 容器且不二次转码；未提供 ALAC 的曲目会自动回退 AAC，并在任务日志中写明实际 codec。“下载后转换”里的 FLAC、MP3 等只是重新编码，不能把 AAC 变成真正无损。
 

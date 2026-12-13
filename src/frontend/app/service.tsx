@@ -80,10 +80,11 @@ export interface WrapperStatus {
 }
 
 export interface WrapperSetupStatus {
-  phase: "idle" | "checking" | "downloading" | "extracting" | "building" | "starting" | "ready" | "error";
+  phase: "idle" | "checking" | "downloading" | "extracting" | "preparing" | "building" | "starting" | "ready" | "needs_package" | "error";
   progress: number;
   message: string;
   supported: boolean;
+  architecture: "arm64-v8a" | "x86_64" | null;
   docker: { installed: boolean; running: boolean };
   apkm: { filename: string | null; matches: number; needs_picker: boolean };
   container: { name: string | null; status: string; compatible: boolean; playback_ready: boolean };
@@ -114,11 +115,13 @@ export interface ApiInfoResponse {
 
 // ── 默认值 ────────────────────────────────────────────────────
 
+export const DEFAULT_WRAPPER_URL = "http://127.0.0.1:8080";
+
 export const DEFAULT_FORM: FormState = {
   urls: "",
   cookies_path: "",
   use_wrapper: true,
-  wrapper_url: "http://127.0.0.1:8080",
+  wrapper_url: DEFAULT_WRAPPER_URL,
   output_path: "./Apple Music",
   output_layout: "artist_album",
   temp_path: "./temp",
@@ -265,6 +268,32 @@ export async function getWrapperStatus(wrapperUrl: string, signal?: AbortSignal)
   return response.json() as Promise<WrapperStatus>;
 }
 
+export function isWrapperSetupBusy(phase: WrapperSetupStatus["phase"]): boolean {
+  return !["idle", "ready", "needs_package", "error"].includes(phase);
+}
+
+let settingsWrite: Promise<unknown> = Promise.resolve();
+
+export async function getFormSettings(signal?: AbortSignal): Promise<Partial<FormState>> {
+  await settingsWrite.catch(() => {});
+  const response = await fetch(apiUrl("/api/settings"), { signal, cache: "no-store" });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+export function saveFormSettings(changes: Partial<FormState>): Promise<void> {
+  const write = settingsWrite.catch(() => {}).then(async () => {
+    const response = await fetch(apiUrl("/api/settings"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(changes),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  });
+  settingsWrite = write;
+  return write;
+}
+
 // ── 任务列表 ──────────────────────────────────────────────────
 
 export function useTasks(autoRefresh: boolean) {
@@ -373,6 +402,7 @@ declare global {
     pywebview?: { api: {
       open_file: () => Promise<string>;
       open_folder: () => Promise<string>;
+      open_apkm?: () => Promise<string | null>;
       update_status?: () => Promise<DesktopUpdateStatus>;
       start_update?: () => Promise<DesktopUpdateStatus>;
     } };

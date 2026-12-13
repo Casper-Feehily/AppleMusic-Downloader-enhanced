@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { apiUrl, DEFAULT_FORM, getWrapperStatus, isAlacCodec } from "../service";
+import { apiUrl, DEFAULT_FORM, getFormSettings, getWrapperStatus, isAlacCodec, isWrapperSetupBusy, saveFormSettings } from "../service";
 import { useI18n } from "../i18n";
 import { readWrapperAuthError } from "../wrapper-auth";
 import type { FormState, DependencyCheckItem, DependencyCheckResponse, WrapperStatus, WrapperSetupStatus } from "../service";
@@ -15,11 +15,7 @@ function saveSettings(form: FormState & { theme?: unknown }) {
   const { urls, theme, ...rest } = form;
   void urls;
   void theme;
-  fetch(apiUrl("/api/settings"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(rest),
-  }).catch(() => {});
+  void saveFormSettings(rest).catch(() => {});
 }
 
 interface DepDownloadStatus {
@@ -28,7 +24,10 @@ interface DepDownloadStatus {
   error?: string;
 }
 
-export default function Settings({ onNavigate }: { onNavigate?: (id: string) => void }) {
+export default function Settings({ onNavigate, focusWrapperAuth }: {
+  onNavigate?: (id: string) => void;
+  focusWrapperAuth?: boolean;
+}) {
   const { t, locale } = useI18n();
   const [form, setForm] = useState<FormState>(loadSettings);
   const [loaded, setLoaded] = useState(false);
@@ -45,6 +44,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   const [authError, setAuthError] = useState("");
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const wrapperCheckRef = useRef<AbortController | null>(null);
+  const wrapperAuthRef = useRef<HTMLDivElement>(null);
   const wrapperStatus = checkedWrapper?.url === form.wrapper_url ? checkedWrapper.status : null;
   const needsTwoFactor = wrapperStatus?.auth_state === "awaiting_2fa";
   const setupReady = setupStatus?.phase === "ready";
@@ -56,9 +56,10 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   const refreshSetup = useCallback(async () => {
     try {
       const response = await fetch(apiUrl("/api/wrapper/setup/status"));
+      if (!response.ok) return;
       const status = (await response.json()) as WrapperSetupStatus;
       setSetupStatus(status);
-      setSetupBusy(!["idle", "ready", "error"].includes(status.phase));
+      setSetupBusy(isWrapperSetupBusy(status.phase));
     } catch {
       /* desktop backend is still starting */
     }
@@ -118,16 +119,22 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   }, [form, loaded]);
 
   useEffect(() => {
-    fetch(apiUrl("/api/settings"))
-      .then((r) => r.json())
+    const check = new AbortController();
+    getFormSettings(check.signal)
       .then((data) => {
+        if (check.signal.aborted) return;
         if (data && Object.keys(data).length > 0) {
           setForm(() => ({ ...DEFAULT_FORM, ...data, urls: "" }));
         }
         setLoaded(true);
       })
-      .catch(() => setLoaded(true));
+      .catch(() => { if (!check.signal.aborted) setLoaded(true); });
+    return () => check.abort();
   }, []);
+
+  useEffect(() => {
+    if (focusWrapperAuth && loaded) wrapperAuthRef.current?.scrollIntoView({ block: "start" });
+  }, [focusWrapperAuth, loaded]);
 
   const checkDep = useCallback(async (name: string, path: string) => {
     setChecking(name);
@@ -253,10 +260,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   const startWrapperSetup = async (replaceExisting = false) => {
     let apkmPath: string | null = null;
     if (setupStatus?.apkm.needs_picker) {
-      const desktopWindow = window as typeof window & {
-        pywebview?: { api?: { open_apkm?: () => Promise<string | null> } };
-      };
-      apkmPath = await desktopWindow.pywebview?.api?.open_apkm?.() ?? null;
+      apkmPath = await window.pywebview?.api?.open_apkm?.() ?? null;
       if (!apkmPath) return;
     }
     setSetupBusy(true);
@@ -404,7 +408,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
             </select>
           </Row>
           {form.use_wrapper ? (
-            <div className="border-t px-4 py-3" style={{ borderColor: "var(--card-border)" }}>
+            <div ref={wrapperAuthRef} className="border-t px-4 py-3" style={{ borderColor: "var(--card-border)" }}>
               <label className="mb-1 block text-[10.5px]" style={{ color: "var(--text-dim)" }}>{t("settings.wrapper_url")}</label>
               <div className="flex gap-2">
                 <input className="input" disabled={authBusy} value={form.wrapper_url} onChange={(e) => {

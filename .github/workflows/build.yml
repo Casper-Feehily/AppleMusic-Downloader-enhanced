@@ -147,6 +147,19 @@ jobs:
           "$APP_BUNDLE/Contents/Frameworks/bin/ffprobe" -version
           codesign --verify --deep --strict "$APP_BUNDLE"
 
+      - name: Verify Wrapper v2 source in macOS DMG
+        if: startsWith(matrix.os, 'macos-')
+        shell: bash
+        env:
+          DMG_PATH: ${{ matrix.artifact_path }}
+          APP_BUNDLE: ${{ matrix.artifact }}.app
+        run: |
+          mount_dir=$(mktemp -d "$RUNNER_TEMP/amdl-dmg.XXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$DMG_PATH"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          cmp build/wrapper_v2/source.tar.gz "$mount_dir/$APP_BUNDLE/Contents/Resources/wrapper_v2/source.tar.gz"
+          cmp build/wrapper_v2/source.tar.gz "$mount_dir/$APP_BUNDLE/Contents/Frameworks/wrapper_v2/source.tar.gz"
+
       - name: Run full platform regression suite (including native update helpers)
         run: python -m unittest discover -s tests -v
 
@@ -186,6 +199,11 @@ jobs:
           if (-not (Test-Path (Join-Path $installDir "bin/ffprobe.exe"))) { throw "Installed app does not contain ffprobe" }
           & $ffmpeg -version
           if (-not (Test-Path (Join-Path $installDir 'third_party/ffmpeg/LICENSE'))) { throw "Installed app does not contain the FFmpeg license" }
+          $installedArchive = Join-Path $installDir 'wrapper_v2/source.tar.gz'
+          if (-not (Test-Path -LiteralPath $installedArchive -PathType Leaf)) { throw "Installed app does not contain the Wrapper v2 source archive" }
+          $expectedHash = (Get-FileHash -LiteralPath 'build/wrapper_v2/source.tar.gz' -Algorithm SHA256).Hash
+          $installedHash = (Get-FileHash -LiteralPath $installedArchive -Algorithm SHA256).Hash
+          if ($installedHash -ne $expectedHash) { throw "Installed Wrapper v2 source archive has an unexpected SHA-256" }
 
       - name: Smoke test installed Windows application
         if: matrix.os == 'windows'
@@ -215,12 +233,16 @@ jobs:
             if ($health.version -ne $expectedVersion) { throw "Unexpected app version $($health.version)" }
             $info = Invoke-RestMethod "$baseUrl/api/info" -TimeoutSec 5
             if ('alac' -notin $info.supported_codecs_song.value) { throw 'Installed app is missing ALAC support' }
+            $wrapperSetup = Invoke-RestMethod "$baseUrl/api/wrapper/setup/status" -TimeoutSec 30
+            if ($wrapperSetup.supported -isnot [bool] -or -not $wrapperSetup.supported -or $wrapperSetup.architecture -cne 'x86_64') {
+              throw "Unexpected Wrapper setup status: supported=$($wrapperSetup.supported), architecture=$($wrapperSetup.architecture)"
+            }
             $page = Invoke-WebRequest "$baseUrl/" -TimeoutSec 5
             $asset = [regex]::Match($page.Content, 'src="(/_next/[^"]+\.js[^"]*)"').Groups[1].Value
             if (-not $asset) { throw 'Installed app did not serve the built frontend' }
             $assetResponse = Invoke-WebRequest "$baseUrl$asset" -TimeoutSec 5
             if ($assetResponse.StatusCode -ne 200 -or $assetResponse.RawContentLength -eq 0) { throw 'Installed frontend asset could not be loaded' }
-            Write-Output "Installed app startup, API, ALAC options and frontend assets passed for $($health.version)"
+            Write-Output "Installed app startup, API, ALAC options, Wrapper setup status and frontend assets passed for $($health.version)"
           } finally {
             if (-not $appProcess.HasExited) {
               & taskkill /PID $appProcess.Id /T /F | Out-Null
@@ -272,6 +294,7 @@ jobs:
           PY
 
       - name: Create GitHub Release
+        id: release_draft
         uses: softprops/action-gh-release@v2
         with:
           name: "AppleMusic Downloader ${{ github.ref_name }}"
@@ -280,5 +303,60 @@ jobs:
             Windows and macOS installers include FFmpeg and ffprobe from [eugeneware/ffmpeg-static b6.1.1](https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1). License and build information are included under `third_party/ffmpeg/`; see [FFmpeg Legal](https://ffmpeg.org/legal.html).
           draft: true
           prerelease: false
+          fail_on_unmatched_files: true
           files: |
             release-artifacts/**/*
+
+      - name: Publish v2.4.22 after verifying the attached builds
+        if: github.ref_name == 'v2.4.22'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.release_draft.outputs.id }}
+        run: |
+          set -euo pipefail
+          release_api="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          gh api "$release_api" > release.json
+          python - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+
+          release = json.loads(Path('release.json').read_text())
+          if release['tag_name'] != 'v2.4.22':
+              raise SystemExit('Release tag does not match v2.4.22')
+          expected = {
+              'AppleMusicDownloader-Setup-windows-x64.exe',
+              'AppleMusicDownloader-macos-arm64.dmg',
+              'AppleMusicDownloader-macos-x64.dmg',
+              'applemusic_dl-2.4.22-py3-none-any.whl',
+              'applemusic_dl-2.4.22.tar.gz',
+              'SHA256SUMS.txt',
+          }
+          builds = {p.name: p for p in Path('release-artifacts').rglob('*') if p.is_file()}
+          assets = {asset['name']: asset for asset in release['assets']}
+          if builds.keys() != expected or assets.keys() != expected:
+              raise SystemExit(f'Unexpected release assets: {sorted(assets)}')
+          for name, asset in assets.items():
+              with builds[name].open('rb') as f:
+                  digest = 'sha256:' + hashlib.file_digest(f, 'sha256').hexdigest()
+              if (asset['state'] != 'uploaded' or asset['size'] != builds[name].stat().st_size
+                      or (asset.get('digest') and asset['digest'] != digest)):
+                  raise SystemExit(f'Release asset verification failed: {name}')
+          PY
+          cat > release-notes.md <<'NOTES'
+          ## 首次选择 ALAC 时自动部署 Wrapper
+
+          Windows x64、Intel Mac 和 Apple Silicon Mac 安装包内置 Wrapper v2 1.0.1 源码。准备好 Docker Desktop 后，在下载页选择 ALAC。应用会优先复用已有 Wrapper。首次部署时导入与电脑架构匹配的 Apple Music Android 3.6.0-beta build 1109 APK 或 APKM，应用将自动在本机构建、启动并连接。随后可在应用内完成 Apple ID 登录和两步验证。
+
+          Windows 需使用 Docker Desktop 的 Linux 容器模式。已有服务、容器或镜像可以继续使用。首次构建需要联网获取 Docker 构建依赖。
+
+          使用 `SHA256SUMS.txt` 核对安装包。详细步骤见 [ALAC 使用说明](https://github.com/Casper-Feehily/AppleMusic-Downloader-enhanced/blob/v2.4.22/README.md#下载-alac-无损快速开始)。
+
+          ### English summary
+
+          The Windows x64, Intel Mac, and Apple Silicon Mac installers bundle the Wrapper v2 1.0.1 source. Select ALAC to reuse a compatible local Wrapper or import a matching Apple Music APK/APKM once. The app builds, starts, and connects to Wrapper using local Docker Desktop. Sign in with your Apple ID and complete 2FA in the app.
+
+          [Full changelog](https://github.com/Casper-Feehily/AppleMusic-Downloader-enhanced/compare/v2.4.20...v2.4.22)
+          NOTES
+          gh api --method PATCH "$release_api" -F draft=false -f make_latest=true \
+            -f body="$(cat release-notes.md)" --jq '.html_url'

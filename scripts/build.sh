@@ -51,7 +51,7 @@ echo ">>> Frontend built:"
 ls -la out/
 test -s out/index.html
 
-# ── Step 2: Download bundled binaries ─────────────────────────
+# ── Step 2: Download bundled dependencies ────────────────────
 FFMPEG_VERSION="b6.1.1"
 FFMPEG_BASE="https://github.com/eugeneware/ffmpeg-static/releases/download/$FFMPEG_VERSION"
 THIRD_PARTY_DIR="$ROOT_DIR/third_party/ffmpeg"
@@ -68,6 +68,23 @@ download_verified() {
   fi
   verify_sha256 "$dest" "$sha"
 }
+
+WRAPPER_SOURCE_ARCHIVE=""
+if [[ "$PLATFORM" == "macos" || "$PLATFORM" == "windows" ]]; then
+  # Keep the upstream archive intact, including LICENSE and THIRD_PARTY_NOTICES.md.
+  WRAPPER_COMMIT="c87379dc611e48d92d7dbd55d70ec337b0b12dab"
+  WRAPPER_SOURCE_SHA256="98475bfa7d2d782a5b0e009057f8c6e91ba32bfb3ac3e398fe5852783ecdf7e9"
+  RUNTIME_WRAPPER_COMMIT="$(sed -nE 's/^WRAPPER_COMMIT[[:space:]]*=[[:space:]]*"([0-9a-f]{40})"[[:space:]]*$/\1/p' "$ROOT_DIR/src/amdl/wrapper_setup.py")"
+  if [[ "$WRAPPER_COMMIT" != "$RUNTIME_WRAPPER_COMMIT" ]]; then
+    echo "Wrapper source commit differs from src/amdl/wrapper_setup.py. Update the build commit and SHA-256 together." >&2
+    exit 1
+  fi
+  WRAPPER_SOURCE_ARCHIVE="build/wrapper_v2/source.tar.gz"
+  mkdir -p "$ROOT_DIR/${WRAPPER_SOURCE_ARCHIVE%/*}"
+  echo ">>> Downloading pinned Wrapper v2 source..."
+  download_verified "https://codeload.github.com/glomatico/wrapper-v2/tar.gz/$WRAPPER_COMMIT" \
+    "$ROOT_DIR/$WRAPPER_SOURCE_ARCHIVE" "$WRAPPER_SOURCE_SHA256"
+fi
 
 echo ">>> Downloading pinned FFmpeg $FFMPEG_VERSION for $PLATFORM..."
 case "$PLATFORM" in
@@ -172,6 +189,10 @@ PYI_ARGS=(
   --noconfirm
 )
 
+if [[ -n "$WRAPPER_SOURCE_ARCHIVE" ]]; then
+  PYI_ARGS+=(--add-data "${WRAPPER_SOURCE_ARCHIVE}${SEP}wrapper_v2")
+fi
+
 for binary in "${BINARY_FLAGS[@]}"; do
   PYI_ARGS+=(--add-binary "${binary}${SEP}bin")
 done
@@ -265,6 +286,9 @@ case "$PLATFORM" in
       codesign --deep --force --sign - "$DST_BUNDLE" 2>/dev/null || true
     fi
     verify_bundled_frontend "$DST_BUNDLE/Contents/Resources/frontend_out"
+    verify_sha256 "$DST_BUNDLE/Contents/Resources/wrapper_v2/source.tar.gz" "$WRAPPER_SOURCE_SHA256"
+    # PyInstaller exposes Resources data in Frameworks, where macOS sets _MEIPASS.
+    verify_sha256 "$DST_BUNDLE/Contents/Frameworks/wrapper_v2/source.tar.gz" "$WRAPPER_SOURCE_SHA256"
     # Create DMG for distribution
     if command -v hdiutil &>/dev/null && [[ -d "$DST_BUNDLE" ]]; then
       hdiutil create -volname "$APP_NAME" -srcfolder "$DST_BUNDLE" -ov -format UDZO "$DMG_PATH"
@@ -275,6 +299,7 @@ case "$PLATFORM" in
     APP_DIR="$ROOT_DIR/dist/$APP_NAME"
     WINDOWS_DIR="$DIST_DIR/${APP_NAME}-windows-x64"
     verify_bundled_frontend "$APP_DIR/frontend_out"
+    verify_sha256 "$APP_DIR/wrapper_v2/source.tar.gz" "$WRAPPER_SOURCE_SHA256"
     mv "$APP_DIR" "$WINDOWS_DIR"
     ;;
   linux)

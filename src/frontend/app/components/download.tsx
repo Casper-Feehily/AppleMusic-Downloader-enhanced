@@ -2,22 +2,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
-import { apiUrl, DEFAULT_FORM, getWrapperStatus, isAlacCodec, useSubmitTask, useTasks } from "../service";
-import type { FormState, WrapperStatus } from "../service";
+import { DEFAULT_FORM, DEFAULT_WRAPPER_URL, getFormSettings, isAlacCodec, saveFormSettings, useSubmitTask, useTasks } from "../service";
+import type { FormState } from "../service";
 import { getCurrentTask } from "../task-progress";
+import { useDownloadWrapper } from "../wrapper-setup";
+import DownloadWrapper from "./download-wrapper";
 import TagInput, { parseTags } from "./TagInput";
 import TaskProgress from "./task-progress";
 import { useToast } from "./Toast";
 
 const AUDIO_FORMATS = ["mp3", "flac", "wav", "aac", "m4a", "ogg"];
-
-function saveOptions(options: Partial<FormState>) {
-  fetch(apiUrl("/api/settings"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(options),
-  }).catch(() => {});
-}
 
 export default function Download({ onNavigate }: { onNavigate: (id: string) => void }) {
   const { t, locale } = useI18n();
@@ -30,53 +24,75 @@ export default function Download({ onNavigate }: { onNavigate: (id: string) => v
   const existingLibraryInput = useRef<HTMLInputElement>(null);
   const [form, setForm] = useState<FormState>(DEFAULT_FORM);
   const [existingLibraryPath, setExistingLibraryPath] = useState("");
-  const [checkedWrapper, setCheckedWrapper] = useState<{ url: string; status: WrapperStatus } | null>(null);
+  const [settingsState, setSettingsState] = useState<"loading" | "error" | "loaded">("loading");
+  const [settingsAttempt, setSettingsAttempt] = useState(0);
+  const changesBeforeLoad = useRef<Partial<FormState>>({});
+  const switchingLocal = useRef(false);
+  const [switching, setSwitching] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const alac = isAlacCodec(form.codec_song);
+  const wrapper = useDownloadWrapper(settingsState === "loaded" && form.use_wrapper, alac, form.wrapper_url);
+  const connection = wrapper.view.phase === "connected" ? wrapper.view.status : null;
+  const wrapperReady = Boolean(connection?.authenticated && connection.playback_ready);
 
   useEffect(() => {
-    let active = true;
-    fetch(apiUrl("/api/settings"))
-      .then((response) => response.ok ? response.json() : null)
-      .catch(() => null)
-      .then((settings) => {
-        if (!active) return;
-        const savedUrls = sessionStorage.getItem("amdl_pending_urls") || "";
-        setForm((previous) => ({ ...previous, ...settings, urls: savedUrls }));
-      });
-    return () => { active = false; };
-  }, []);
-
-  useEffect(() => {
-    if (!form.use_wrapper) return;
     const check = new AbortController();
-    getWrapperStatus(form.wrapper_url, check.signal)
-      .then((status) => {
-        if (!check.signal.aborted) setCheckedWrapper({ url: form.wrapper_url, status });
+    getFormSettings(check.signal)
+      .then((settings) => {
+        if (check.signal.aborted) return;
+        const savedUrls = sessionStorage.getItem("amdl_pending_urls") || "";
+        const next = { ...DEFAULT_FORM, ...settings, ...changesBeforeLoad.current, urls: savedUrls };
+        if (isAlacCodec(next.codec_song) && (!next.use_wrapper || next.audio_format)) {
+          next.use_wrapper = true;
+          next.audio_format = "";
+          void saveFormSettings({ use_wrapper: true, audio_format: "" }).catch(() => {});
+        }
+        setForm(next);
+        setSettingsState("loaded");
       })
-      .catch(() => { if (!check.signal.aborted) setCheckedWrapper(null); });
+      .catch(() => {
+        if (!check.signal.aborted) setSettingsState("error");
+      });
     return () => check.abort();
-  }, [form.use_wrapper, form.wrapper_url]);
+  }, [settingsAttempt]);
+
+  function retrySettings() {
+    setSettingsState("loading");
+    setSettingsAttempt((attempt) => attempt + 1);
+  }
 
   function setOption<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((previous) => ({ ...previous, [key]: value }));
     if (key === "urls") sessionStorage.setItem("amdl_pending_urls", String(value));
-    else saveOptions({ [key]: value });
+    else {
+      if (settingsState !== "loaded") changesBeforeLoad.current[key] = value;
+      void saveFormSettings({ [key]: value }).catch(() => {});
+    }
   }
 
   function setSourceCodec(codec: string) {
-    const changes = { codec_song: codec, ...(isAlacCodec(codec) && { audio_format: "" }) };
+    const changes = { codec_song: codec, ...(isAlacCodec(codec) && { use_wrapper: true, audio_format: "" }) };
     setForm((previous) => ({ ...previous, ...changes }));
-    saveOptions(changes);
+    void saveFormSettings(changes).catch(() => toast.error(t("download.settings_save_error")));
   }
 
-  const wrapperStatus = checkedWrapper?.url === form.wrapper_url ? checkedWrapper.status : null;
-  const wrapperReady = Boolean(
-    wrapperStatus?.reachable && wrapperStatus.compatible &&
-    wrapperStatus.authenticated && wrapperStatus.playback_ready
-  );
+  async function switchToLocal() {
+    if (switchingLocal.current) return;
+    switchingLocal.current = true;
+    setSwitching(true);
+    try {
+      await saveFormSettings({ wrapper_url: DEFAULT_WRAPPER_URL });
+      setForm((previous) => ({ ...previous, wrapper_url: DEFAULT_WRAPPER_URL }));
+    } catch {
+      toast.error(t("download.settings_save_error"));
+    } finally {
+      switchingLocal.current = false;
+      setSwitching(false);
+    }
+  }
 
   async function handleSubmit() {
-    if (submitting) return;
+    if (submitting || settingsState !== "loaded" || switching) return;
     if (!form.urls.trim()) {
       toast.error(t("download.urls_empty"));
       return;
@@ -147,13 +163,15 @@ export default function Download({ onNavigate }: { onNavigate: (id: string) => v
                 />
               </div>
 
-              {form.use_wrapper ? !wrapperReady && (
-                <div className="download-notice">
-                  <p>{t("download.wrapper_not_ready")}</p>
-                  <button className="btn-secondary mt-2" onClick={() => onNavigate("settings")}>
-                    {t("download.wrapper_settings")}
-                  </button>
+              {settingsState !== "loaded" ? (
+                <div className="download-notice" role="status">
+                  <p>{t(settingsState === "loading" ? "download.settings_loading" : "download.settings_load_error")}</p>
+                  {settingsState === "error" && (
+                    <button className="btn-secondary mt-2" onClick={retrySettings}>{t("download.wrapper_retry")}</button>
+                  )}
                 </div>
+              ) : form.use_wrapper ? (
+                <DownloadWrapper wrapper={wrapper} onNavigate={onNavigate} switching={switching} onSwitchToLocal={switchToLocal} />
               ) : (
                 <div className="download-field">
                   <label htmlFor="download-cookies">{t("download.cookies")}</label>
@@ -215,13 +233,13 @@ export default function Download({ onNavigate }: { onNavigate: (id: string) => v
               </div>
               <div className="download-field">
                 <label htmlFor="source-quality">{t("download.source_quality")}</label>
-                <select id="source-quality" className="input" value={form.codec_song} onChange={(event) => setSourceCodec(event.target.value)}>
+                <select id="source-quality" className="input" value={form.codec_song} disabled={settingsState !== "loaded" || switching} onChange={(event) => setSourceCodec(event.target.value)}>
                   <option value="aac-web">AAC 256 kbps</option>
                   <option value="aac-he-web">AAC-HE (web)</option>
                   <option value="atmos">Dolby Atmos</option>
-                  <option value="alac" disabled={!form.use_wrapper}>{t("download.alac")}</option>
-                  <option value="alac-lossless" disabled={!form.use_wrapper}>{t("download.alac_lossless")}</option>
-                  <option value="alac-hires" disabled={!form.use_wrapper}>{t("download.alac_hires")}</option>
+                  <option value="alac">{t("download.alac")}</option>
+                  <option value="alac-lossless">{t("download.alac_lossless")}</option>
+                  <option value="alac-hires">{t("download.alac_hires")}</option>
                 </select>
               </div>
               <div className="download-format">
@@ -231,7 +249,7 @@ export default function Download({ onNavigate }: { onNavigate: (id: string) => v
                     id="audio-format"
                     className="input"
                     value={form.audio_format}
-                    disabled={isAlacCodec(form.codec_song)}
+                    disabled={alac}
                     onChange={(event) => setOption("audio_format", event.target.value)}
                   >
                     <option value="">{locale === "zh" ? "不转换" : "None"}</option>
@@ -269,7 +287,7 @@ export default function Download({ onNavigate }: { onNavigate: (id: string) => v
 
             <div className="download-actions">
               <p className="download-hint">{t("download.settings.hint")}</p>
-              <button className="btn-primary" disabled={submitting || (form.use_wrapper && !wrapperReady)} onClick={handleSubmit}>
+              <button className="btn-primary" disabled={submitting || settingsState !== "loaded" || switching || (form.use_wrapper && !wrapperReady)} onClick={handleSubmit}>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 3v12" />
                 </svg>

@@ -5,6 +5,7 @@ import io
 import os
 import json
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -18,7 +19,6 @@ from amdl.wrapper_setup import (
     APPLE_BUILD,
     APPLE_PACKAGE,
     APPLE_VERSION,
-    ARCH,
     SetupBusy,
     SetupError,
     WrapperSetupManager,
@@ -26,6 +26,9 @@ from amdl.wrapper_setup import (
     find_bundles,
     inspect_bundle,
 )
+
+
+ARCH = "arm64-v8a"
 
 
 def _wrapper_info(version: str) -> dict:
@@ -61,18 +64,25 @@ def _write_apkm(path: Path, libs: dict[str, bytes], *, version: str = APPLE_VERS
 
 
 class BundleTests(unittest.TestCase):
+    def test_intel_apk_requires_x86_64_libraries(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            package = Path(temp) / "music.apk"
+            with zipfile.ZipFile(package, "w") as apk:
+                apk.writestr("lib/x86_64/libandroidappmusic.so", b"apple")
+            self.assertEqual(inspect_bundle(package, "x86_64")["kind"], "apk")
+
     def test_unreadable_downloads_keeps_manual_selection_available(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             with patch.object(Path, "iterdir", side_effect=PermissionError("Downloads access denied")):
-                self.assertEqual(find_bundles(root), [])
+                self.assertEqual(find_bundles(ARCH, root), [])
 
     def test_case_insensitive_scan_returns_each_file_once(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             package = root / "music.apkm"
             _write_apkm(package, {"libandroidappmusic.so": b"apple"})
-            self.assertEqual(find_bundles(root), [package])
+            self.assertEqual(find_bundles(ARCH, root), [package])
 
     def test_mixed_case_extensions_are_found_without_extra_candidates(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -82,30 +92,30 @@ class BundleTests(unittest.TestCase):
                 _write_apkm(package, {"libandroidappmusic.so": b"apple"})
             (root / "folder.apkm").mkdir()
             (root / "ignored.apk").write_bytes(b"not an apkm")
-            self.assertEqual(find_bundles(root), sorted(packages))
+            self.assertEqual(find_bundles(ARCH, root), sorted(packages))
 
     def test_matching_apkm_is_found(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             package = Path(temp) / "music.apkm"
             _write_apkm(package, {"libandroidappmusic.so": b"apple"})
-            self.assertEqual(find_bundles(Path(temp)), [package])
+            self.assertEqual(find_bundles(ARCH, Path(temp)), [package])
 
     def test_apkm_without_provider_metadata_reaches_upstream_validation(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             package = Path(temp) / "music.apkm"
             _write_apkm(package, {"libandroidappmusic.so": b"apple"}, metadata=False)
-            self.assertTrue(inspect_bundle(package)["compatible"])
+            self.assertTrue(inspect_bundle(package, ARCH)["compatible"])
 
     def test_standalone_apk_requires_the_upstream_arm64_library_path(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             package = Path(temp) / "music.apk"
             with zipfile.ZipFile(package, "w") as apk:
                 apk.writestr("lib/arm64/libandroidappmusic.so", b"apple")
-            with self.assertRaisesRegex(SetupError, "ARM64"):
-                inspect_bundle(package)
+            with self.assertRaisesRegex(SetupError, "arm64-v8a"):
+                inspect_bundle(package, ARCH)
             with zipfile.ZipFile(package, "w") as apk:
                 apk.writestr("lib/arm64-v8a/libandroidappmusic.so", b"apple")
-            self.assertEqual(inspect_bundle(package)["kind"], "apk")
+            self.assertEqual(inspect_bundle(package, ARCH)["kind"], "apk")
 
     def test_wrong_version_and_missing_arm64_are_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -113,18 +123,18 @@ class BundleTests(unittest.TestCase):
             wrong = root / "wrong.apkm"
             _write_apkm(wrong, {"libandroidappmusic.so": b"x"}, version="4.0")
             with self.assertRaisesRegex(SetupError, "3.6.0-beta"):
-                inspect_bundle(wrong)
+                inspect_bundle(wrong, ARCH)
             no_arm = root / "no-arm.apkm"
             _write_apkm(no_arm, {"libandroidappmusic.so": b"x"}, arches=["x86_64"])
             with self.assertRaises(SetupError):
-                inspect_bundle(no_arm)
+                inspect_bundle(no_arm, ARCH)
 
     def test_multiple_candidates_require_selection(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             for name in ("one.apkm", "two.apkm"):
                 _write_apkm(root / name, {"libandroidappmusic.so": b"x"})
-            self.assertEqual(len(find_bundles(root)), 2)
+            self.assertEqual(len(find_bundles(ARCH, root)), 2)
 
     def test_malicious_zip_path_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -134,7 +144,7 @@ class BundleTests(unittest.TestCase):
                 archive.writestr("../outside", b"no")
                 archive.writestr("info.json", "{}")
             with self.assertRaisesRegex(SetupError, "unsafe path"):
-                inspect_bundle(malicious)
+                inspect_bundle(malicious, ARCH)
 
     def test_source_tar_path_traversal_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -150,6 +160,79 @@ class BundleTests(unittest.TestCase):
 
 
 class ManagerTests(unittest.TestCase):
+    def test_desktop_platforms_select_the_matching_apple_abi(self) -> None:
+        for system, machine, architecture in (
+            ("Darwin", "arm64", "arm64-v8a"),
+            ("Darwin", "x86_64", "x86_64"),
+            ("Windows", "AMD64", "x86_64"),
+            ("Linux", "x86_64", None),
+        ):
+            with (
+                self.subTest(system=system, machine=machine),
+                patch("amdl.wrapper_setup.platform.system", return_value=system),
+                patch("amdl.wrapper_setup.platform.machine", return_value=machine),
+                patch.object(WrapperSetupManager, "_docker", return_value=None),
+                patch.object(WrapperSetupManager, "_probe", return_value=None),
+            ):
+                state = WrapperSetupManager().status()
+                self.assertEqual(state["supported"], architecture is not None)
+                self.assertEqual(state["architecture"], architecture)
+
+    def test_first_alac_setup_requests_package_without_building(self) -> None:
+        manager = WrapperSetupManager()
+        with (
+            patch("amdl.wrapper_setup.platform.system", return_value="Windows"),
+            patch("amdl.wrapper_setup.platform.machine", return_value="AMD64"),
+            patch("amdl.wrapper_setup._port_available", return_value=True),
+            patch.object(manager, "_probe", return_value=None),
+            patch.object(manager, "_ensure_docker", return_value=Path("docker.exe")),
+            patch.object(manager, "_containers", return_value=[]),
+            patch.object(manager, "_run_docker", side_effect=SetupError("no local image")),
+            patch.object(manager, "_select_bundle", side_effect=AssertionError("must prompt for import")),
+            patch.object(manager, "_log"),
+        ):
+            manager._setup(None, False, resume_only=True)
+        self.assertEqual(manager.status()["phase"], "needs_package")
+
+    def test_stopped_managed_container_is_started_without_package(self) -> None:
+        manager = WrapperSetupManager()
+        container = {"id": "old", "name": "amdl-wrapper-v2", "status": "Exited (0)",
+                     "ports": "", "image": "amdl-wrapper-v2:1.0.1"}
+        ready = {"version": "1.0.1", "compatible": True, "playback_ready": True}
+        with (
+            patch("amdl.wrapper_setup.platform.system", return_value="Darwin"),
+            patch("amdl.wrapper_setup.platform.machine", return_value="x86_64"),
+            patch("amdl.wrapper_setup._port_available", return_value=True),
+            patch.object(manager, "_ensure_docker", return_value=Path("docker")),
+            patch.object(manager, "_containers", return_value=[container]),
+            patch.object(manager, "_probe", side_effect=[None, None, ready]),
+            patch.object(manager, "_run_docker") as docker,
+            patch.object(manager, "_select_bundle", side_effect=AssertionError("container already exists")),
+            patch.object(manager, "_log"),
+        ):
+            manager._setup(None, False, resume_only=True)
+        docker.assert_called_once_with(Path("docker"), ["start", "old"], 60)
+        self.assertEqual(manager.status()["phase"], "ready")
+
+    def test_cached_image_recreates_container_without_import(self) -> None:
+        manager = WrapperSetupManager()
+        ready = {"version": "1.0.1", "compatible": True, "playback_ready": True}
+        with (
+            patch("amdl.wrapper_setup.platform.system", return_value="Windows"),
+            patch("amdl.wrapper_setup.platform.machine", return_value="AMD64"),
+            patch("amdl.wrapper_setup._port_available", return_value=True),
+            patch.object(manager, "_ensure_docker", return_value=Path("docker.exe")),
+            patch.object(manager, "_containers", return_value=[]),
+            patch.object(manager, "_probe", return_value=None),
+            patch.object(manager, "_run_docker", return_value=subprocess.CompletedProcess([], 0, stdout="linux/amd64\n")),
+            patch.object(manager, "_start_container", return_value=ready) as start,
+            patch.object(manager, "_select_bundle", side_effect=AssertionError("image is already built")),
+            patch.object(manager, "_log"),
+        ):
+            manager._setup(None, False, resume_only=True)
+        start.assert_called_once_with(Path("docker.exe"), None)
+        self.assertEqual(manager.status()["phase"], "ready")
+
     def test_concurrent_start_is_rejected(self) -> None:
         manager = WrapperSetupManager()
         manager._running = True
@@ -286,7 +369,7 @@ class ManagerTests(unittest.TestCase):
                 patch("amdl.wrapper_setup.SOURCE_DIR", source),
                 patch.object(manager, "_run_docker", side_effect=run_docker),
             ):
-                manager._build_image(Path("/docker"), package)
+                manager._build_image(Path("/docker"), package, ARCH)
             self.assertFalse(contexts[0].exists())
 
 
@@ -297,6 +380,7 @@ class ManagerTests(unittest.TestCase):
                   "BUILDX_BUILDER": "remote", "BUILDKIT_HOST": "tcp://remote"}
         with (
             patch.dict(os.environ, remote),
+            patch("amdl.wrapper_setup.platform.system", return_value="Darwin"),
             patch.object(WrapperSetupManager, "_docker_socket", return_value=socket_path),
             patch("amdl.wrapper_setup.subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as run,
         ):
@@ -305,6 +389,41 @@ class ManagerTests(unittest.TestCase):
         env = run.call_args.kwargs["env"]
         self.assertFalse(remote.keys() & env.keys())
         self.assertEqual(env["DOCKER_BUILDKIT"], "1")
+
+    def test_windows_build_uses_local_linux_engine_pipe(self) -> None:
+        with (
+            patch("amdl.wrapper_setup.platform.system", return_value="Windows"),
+            patch.dict(os.environ, {"DOCKER_HOST": "ssh://remote"}),
+            patch("amdl.wrapper_setup.subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as run,
+        ):
+            WrapperSetupManager()._run_docker(Path("docker.exe"), ["build", "C:\\source with spaces"])
+        self.assertEqual(run.call_args.args[0], [
+            "docker.exe", "--host", "npipe:////./pipe/dockerDesktopLinuxEngine", "build", "C:\\source with spaces",
+        ])
+        self.assertNotIn("DOCKER_HOST", run.call_args.kwargs["env"])
+
+    def test_installed_app_extracts_bundled_source_without_downloading(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / "wrapper_v2" / "source.tar.gz"
+            archive.parent.mkdir()
+            with tarfile.open(archive, "w:gz") as tf:
+                content = b"FROM debian:13.2\n"
+                member = tarfile.TarInfo("wrapper-v2/Dockerfile")
+                member.size = len(content)
+                tf.addfile(member, io.BytesIO(content))
+            cache = root / "cache"
+            output = cache / "1.0.1"
+            with (
+                patch.object(sys, "frozen", True, create=True),
+                patch.object(sys, "_MEIPASS", str(root), create=True),
+                patch("amdl.wrapper_setup.WRAPPER_DIR", cache),
+                patch("amdl.wrapper_setup.SOURCE_DIR", output),
+                patch("amdl.wrapper_setup.httpx.stream", side_effect=AssertionError("source is bundled")),
+                patch.object(WrapperSetupManager, "_log"),
+            ):
+                WrapperSetupManager()._prepare_source()
+            self.assertEqual((output / "Dockerfile").read_bytes(), content)
 
     def _run_install(self, *, fail_build=False, fail_readiness=False, conflicts=False, replaced_during_build=False):
         manager = WrapperSetupManager()
@@ -337,7 +456,7 @@ class ManagerTests(unittest.TestCase):
             patch.object(manager, "_select_bundle", return_value=Path("music.apkm")),
             patch.object(manager, "_probe", side_effect=probe),
             patch.object(manager, "_containers", side_effect=[containers, updated]),
-            patch.object(manager, "_download_source"),
+            patch.object(manager, "_prepare_source"),
             patch.object(manager, "_run_docker", side_effect=run_docker),
             patch.object(manager, "_log"),
             patch.object(manager, "_build_image",
