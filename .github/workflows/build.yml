@@ -21,6 +21,25 @@ env:
   NODE_VERSION: 20
 
 jobs:
+  cancel-superseded-release:
+    name: Stop superseded v2.4.22 release
+    if: github.repository == 'Casper-Feehily/AppleMusic-Downloader-enhanced' && github.ref == 'refs/tags/v2.5.0'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the superseded tag run if it is still active
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_api="repos/$GITHUB_REPOSITORY/actions/runs/49063521872"
+          run=$(gh api "$run_api")
+          jq -e '.head_branch == "v2.4.22" and .head_sha == "61c5d505f3c29bf88410c65f978a8ae77990eb1b" and .event == "push"' <<< "$run" >/dev/null
+          if [ "$(jq -r .status <<< "$run")" != 'completed' ]; then
+            gh api --method POST "$run_api/cancel" || [ "$(gh api "$run_api" --jq .status)" = 'completed' ]
+          fi
+
   # ─────────────────────────────────────────────────────────────
   # Lint & Test (fast, runs first)
   # ─────────────────────────────────────────────────────────────
@@ -307,8 +326,8 @@ jobs:
           files: |
             release-artifacts/**/*
 
-      - name: Publish v2.4.22 after verifying the attached builds
-        if: github.ref_name == 'v2.4.22'
+      - name: Publish v2.5.0 after verifying the attached builds
+        if: github.ref_name == 'v2.5.0'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.release_draft.outputs.id }}
@@ -322,14 +341,14 @@ jobs:
           from pathlib import Path
 
           release = json.loads(Path('release.json').read_text())
-          if release['tag_name'] != 'v2.4.22':
-              raise SystemExit('Release tag does not match v2.4.22')
+          if release['tag_name'] != 'v2.5.0':
+              raise SystemExit('Release tag does not match v2.5.0')
           expected = {
               'AppleMusicDownloader-Setup-windows-x64.exe',
               'AppleMusicDownloader-macos-arm64.dmg',
               'AppleMusicDownloader-macos-x64.dmg',
-              'applemusic_dl-2.4.22-py3-none-any.whl',
-              'applemusic_dl-2.4.22.tar.gz',
+              'applemusic_dl-2.5.0-py3-none-any.whl',
+              'applemusic_dl-2.5.0.tar.gz',
               'SHA256SUMS.txt',
           }
           builds = {p.name: p for p in Path('release-artifacts').rglob('*') if p.is_file()}
@@ -350,13 +369,13 @@ jobs:
 
           Windows 需使用 Docker Desktop 的 Linux 容器模式。已有服务、容器或镜像可以继续使用。首次构建需要联网获取 Docker 构建依赖。
 
-          使用 `SHA256SUMS.txt` 核对安装包。详细步骤见 [ALAC 使用说明](https://github.com/Casper-Feehily/AppleMusic-Downloader-enhanced/blob/v2.4.22/README.md#下载-alac-无损快速开始)。
+          使用 `SHA256SUMS.txt` 核对安装包。详细步骤见 [ALAC 使用说明](https://github.com/Casper-Feehily/AppleMusic-Downloader-enhanced/blob/v2.5.0/README.md#下载-alac-无损快速开始)。
 
           ### English summary
 
           The Windows x64, Intel Mac, and Apple Silicon Mac installers bundle the Wrapper v2 1.0.1 source. Select ALAC to reuse a compatible local Wrapper or import a matching Apple Music APK/APKM once. The app builds, starts, and connects to Wrapper using local Docker Desktop. Sign in with your Apple ID and complete 2FA in the app.
 
-          [Full changelog](https://github.com/Casper-Feehily/AppleMusic-Downloader-enhanced/compare/v2.4.20...v2.4.22)
+          [Full changelog](https://github.com/Casper-Feehily/AppleMusic-Downloader-enhanced/compare/v2.4.20...v2.5.0)
           NOTES
           gh api --method PATCH "$release_api" -F draft=false -f make_latest=true \
             -f body="$(cat release-notes.md)" --jq '.html_url'
